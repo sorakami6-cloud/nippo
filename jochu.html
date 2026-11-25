@@ -136,6 +136,9 @@
   .busy{position:fixed;inset:0;display:none;align-items:center;justify-content:center;
     background:rgba(243,242,242,.85);z-index:60;font-size:26px;font-weight:700;}
   .busy.on{display:flex;}
+  /* ほかのスマホで使っている名前のとき */
+  .bmsg{margin:-6px 0 4px;padding:14px 16px;background:var(--yel-bg);border:2px solid var(--yel);border-radius:8px;
+    color:var(--yel-d);font-size:21px;font-weight:700;line-height:1.5;}
 </style>
 </head>
 <body>
@@ -214,6 +217,16 @@
   <div id="eList"></div>
   <button class="big" id="eSend" onclick="sendEach()"></button>
   <button class="back" onclick="goMain()">← もどる</button>
+</div></div>
+
+<!-- この名前は、ほかのスマホで使っている（1人の名前は1台のスマホだけ） -->
+<div id="scBlock" class="screen"><div class="wrap">
+  <div class="brand">よつば建設工業　かんたん日報</div>
+  <h1>この名前は、ほかのスマホで使っています</h1>
+  <div class="bmsg" id="blockMsg"></div>
+  <div class="note">いつものスマホでも、ホーム画面のアイコン以外（LINE や Safari）から開くと、ここが出ることがあります。アイコンから開いてください。</div>
+  <div class="note">スマホを変えたときは、事務所に言ってください。</div>
+  <button class="big" onclick="goPlace()">名前を選びなおす</button>
 </div></div>
 
 <!-- 送りました -->
@@ -438,7 +451,7 @@ function onResume(){
   closeAsk();
   /* 送っている途中なら、そのまま（送りおわると「送りました」が出る） */
   if(document.getElementById("busy").classList.contains("on")) return;
-  if(["scLoad","scPlace","scMatome","scName"].some(isOn)) return;
+  if(["scLoad","scPlace","scMatome","scName","scBlock"].some(isOn)) return;
   goMain();
 }
 document.addEventListener("visibilitychange", onResume);
@@ -455,7 +468,7 @@ function onData(){
 }
 
 /* ================== 画面 ================== */
-const SCREENS = ["scLoad","scPlace","scMatome","scName","scMain","scTime","scOff","scEach","scDone"];
+const SCREENS = ["scLoad","scPlace","scMatome","scName","scMain","scTime","scOff","scEach","scBlock","scDone"];
 function show(id){
   SCREENS.forEach(x=>document.getElementById(x).classList.toggle("on", x===id));
   window.scrollTo(0,0);
@@ -497,8 +510,70 @@ function pickName(n){
   PLACE = setupPlace; ME = n;
   try{ localStorage.setItem(PLACE_KEY, PLACE); localStorage.setItem(ME_KEY, ME); }catch(e){}
   V.date = todayStr();
-  markSeen();
-  goMain();
+  goMain();   /* この名前を、このスマホで使ってよいかを確かめてから、ふだんの画面へ */
+}
+
+/* ---- 1人の名前は、1台のスマホだけ ----
+   master/devlock/{名簿のキー} に、その人が使うスマホを1台だけ記録する：{dev, os, at}。日報と名簿には書かない。
+   名前を選んだときと、アプリを開いたときに確かめる（まとめて送る場所は、送る人 ME だけ）。
+   - 記録がこのスマホ → そのまま使える
+   - 記録がほかのスマホ → 使えない（止める画面。このスマホに覚えている名前は消す）
+   - 記録がない → 最初の1回だけ、読みこんでいる月の日報（かんたん日報で、その人が送った行）で、
+     いちばん多く使っているスマホ（同じ回数なら新しいほう）を記録する。行が1つも無ければ、このスマホ。
+     新しさだけで決めないのは、11/24 にほかの iPhone から送りなおされた行が「いちばん新しい行」だったため
+   - 事務所が管理画面で「スマホの登録をはずす」と {free:true} になる。そのときは過去の日報を見ずに、次に開いたスマホを記録する
+   書きこみは transaction（2台が同時に開いても、先の1台だけが記録される） */
+let lockOkFor = "";   /* このページで、このスマホで使ってよいと確かめた名前 */
+function keyOf(n){ return Object.keys(WRAW).find(k=>WRAW[k] && WRAW[k].name===n) || ""; }
+function usualDev(n, rows){
+  const c = {};
+  rows.forEach(r=>{
+    if(r.src!=="joch" || r.by!==n || !r.dev) return;
+    const t = Number(String(r.batch||"").slice(1)) || 0;
+    const x = c[r.dev] = c[r.dev] || {dev:r.dev, os:"", n:0, t:-1};
+    x.n++;
+    if(t > x.t){ x.t = t; x.os = r.os || x.os; }
+  });
+  return Object.values(c).sort((a,b)=>(b.n-a.n) || (b.t-a.t))[0] || null;
+}
+function lockCheck(n){
+  const key = keyOf(n), me = deviceId();
+  if(!key) return Promise.resolve({ok:true, lock:null});
+  /* 過去の日報は、読みこんでいる月の分を、いま読んだもので見る（読みこみが終わる前に決めないように） */
+  return Promise.all(Object.keys(WATCHED).map(ym=>
+    db.ref("nippo/"+ym+"/rows").once("value").then(s=>rowsIn({rows:s.val()}))))
+    .then(lists=>{
+      const rows = [].concat(...lists);
+      return db.ref("master/devlock/"+key).transaction(cur=>{
+        if(cur && cur.dev) return;                           /* もう決まっている：書かない */
+        const u = (cur && cur.free) ? null : usualDev(n, rows);
+        return (u && u.dev!==me)
+          ? {dev:u.dev, os:u.os||"", at:stampNow()}
+          : {dev:me, os:deviceOs(), at:stampNow()};
+      }, undefined, false);
+    })
+    .then(res=>{
+      const v = res.snapshot.val();
+      return {ok: !!(v && v.dev===me), lock:v};
+    });
+}
+/* ちがうスマホだったとき。送る画面には進ませない。このスマホに覚えている名前と場所は消して、選びなおしにする */
+function blockName(n, lock){
+  const os = deviceOs(), dev = deviceId(), d = todayStr();
+  ME = ""; PLACE = ""; lockOkFor = "";
+  try{ localStorage.removeItem(ME_KEY); localStorage.removeItem(PLACE_KEY); }catch(e){}
+  document.getElementById("blockMsg").textContent =
+    n+"さんの日報は、いつものスマホ"+(lock && lock.os ? "（"+lock.os+"）" : "")+"から送ってください。";
+  show("scBlock");
+  /* 止まったことを、修正履歴に1行残す。同じスマホ・同じ名前・同じ日は1回だけ */
+  const k = "yotsuba.blocklog", sig = dev+"|"+n+"|"+d;
+  let done = [];
+  try{ done = (localStorage.getItem(k)||"").split("\n").filter(x=>x && x.split("|")[2]===d); }catch(e){}
+  if(done.indexOf(sig)>=0) return;
+  db.ref("log").push({ t:stampNow(), who:"（かんたん日報）", ym:ymOf(d),
+    what:n+"さんの名前を、別のスマホ（"+os+"・"+dev+"）で選ぼうとしたので止めました", why:"かんたん日報" })
+    .then(()=>{ try{ localStorage.setItem(k, done.concat([sig]).join("\n")); }catch(e){} })
+    .catch(()=>{});
 }
 
 /* ---- だれが使いはじめたか（管理画面のメンバータブで見る） ----
@@ -510,7 +585,7 @@ function pickName(n){
 const SEEN_APP = "jochu";
 let seenSent = "";
 function markSeen(){
-  if(!setupOk()) return;
+  if(!setupOk() || lockOkFor!==ME) return;
   const key = Object.keys(WRAW).find(k=>WRAW[k] && WRAW[k].name===ME);
   if(!key) return;
   const d = todayStr();
@@ -532,9 +607,25 @@ function markSeen(){
 }
 
 /* ---- ふだんの画面 ---- */
+/* この名前をこのスマホで使ってよいか、まだ確かめていなければ確かめてから出す（1人の名前は1台のスマホだけ） */
 function goMain(){
   if(!setupOk()){ goPlace(); return; }
-  show("scMain"); renderMain();
+  if(lockOkFor===ME){ show("scMain"); renderMain(); return; }
+  const n = ME, busy = document.getElementById("busy");
+  if(busy.classList.contains("on")) return;
+  busy.textContent = "確かめています…"; busy.classList.add("on");
+  const done = ()=>{ busy.classList.remove("on"); busy.textContent = "送っています…"; };
+  lockCheck(n).then(r=>{
+    done();
+    if(n!==ME) return;
+    if(r.ok){ lockOkFor = n; markSeen(); show("scMain"); renderMain(); }
+    else blockName(n, r.lock);
+  }).catch(()=>{
+    /* 確かめられないとき（電波以外のまちがい）は、今までどおり使えるようにする（だれも送れなくならないように） */
+    done();
+    if(n!==ME) return;
+    lockOkFor = n; show("scMain"); renderMain();
+  });
 }
 function moveDay(n){
   const to = addDays(V.date, n), t = todayStr();

@@ -279,6 +279,10 @@
   .wseen .v.no{color:var(--mag-d);font-weight:400;}
   .wseen .ic{margin-left:5px;padding:0 4px;font-size:10.5px;font-weight:600;color:var(--green);
     border:1px solid var(--green);border-radius:2px;vertical-align:1px;}
+  /* かんたん日報のスマホ（登録があるときだけ）。カードのいちばん下に1行 */
+  .wdev{flex-basis:100%;display:flex;align-items:center;gap:10px;padding:6px 10px;
+    border-top:1px solid var(--line);font-size:12.5px;color:var(--muted);}
+  .wdev .mini{margin-left:auto;min-height:30px;padding:4px 10px;font-size:12.5px;color:var(--muted);}
   .wrow:hover{border-color:var(--green);}
   .wrow.off{opacity:.5;}
   .wrow .wmain{flex:1;min-width:0;display:flex;align-items:flex-start;gap:10px;text-align:left;
@@ -705,6 +709,10 @@ let JMATOME = {}, joFilter = "";
 /* 3つのアプリ（送信・確認・かんたん日報）を開いた日。master/seen/{名簿のキー}/{nippo|kakunin|jochu}
    = {d:最後に開いた日, icon:ホーム画面のアイコンから開いた日}。アプリのほうが書く。ここは読むだけ */
 let SEEN = {};
+/* かんたん日報で、その人が使うスマホ（1人の名前は1台のスマホだけ）。master/devlock/{名簿のキー}
+   = {dev, os, at}。かんたん日報のほうが書く。ここでは見るのと「スマホの登録をはずす」だけ。
+   はずしたときは {free:true} にする（次にかんたん日報を開いたスマホを、その人のスマホにする印） */
+let DEVLOCK = {};
 const jClosed = new Set();   // 工事別工数で閉じている頭2文字（表示だけ。保存しない）
 
 /* ============ 小道具 ============ */
@@ -997,6 +1005,7 @@ function boot(){
   db.ref("master/freeDone").on("value", s=>{ FREEDONE = (s.val()||[]).filter(Boolean); render(); });
   db.ref("master/jochMatome").on("value", s=>{ JMATOME = s.val()||{}; render(); });
   db.ref("master/seen").on("value", s=>{ SEEN = s.val()||{}; render(); });
+  db.ref("master/devlock").on("value", s=>{ DEVLOCK = s.val()||{}; render(); });
   /* 修正履歴は日報管理でしか使いません */
   if(MODE==="full")
     /* 並べるのに使うので、push のキー（_k）も持たせる。中身（t など）はそのまま */
@@ -3176,10 +3185,12 @@ function renderMember(){
         '<button class="wflag'+(w[f.k]?" on":"")+'" data-fw="'+esc(w._key)+'" data-fk="'+f.k+'">'+
           (w[f.k]?"○ ":"　")+f.l+'</button>').join("")+'</div>'+
       seenRow(w, fs)+
+      devRow(w)+
     '</div>').join("");
 
   list.querySelectorAll("[data-w]").forEach(b=>{ b.onclick = ()=>openMem(b.dataset.w); });
   list.querySelectorAll("[data-fw]").forEach(b=>{ b.onclick = ()=>toggleWorkerFlag(b.dataset.fw, b.dataset.fk); });
+  list.querySelectorAll("[data-unlock]").forEach(b=>{ b.onclick = ()=>unlockDevice(b.dataset.unlock); });
 }
 /* ---- 3つのアプリを開いた日（送信・確認・かんたん） ----
    名簿には「職長」のしるしが無いので、送信の列を出す人（職長）は日報から決める：
@@ -3208,6 +3219,25 @@ function seenRow(w, fs){
     seenCell("送信", sv.nippo, fs.has(w.name) || !!sv.nippo)+
     seenCell("確認", sv.kakunin, true)+
     seenCell("かんたん", sv.jochu, !!w.joch)+'</div>';
+}
+/* ---- かんたん日報のスマホ（1人の名前は1台のスマホだけ） ----
+   登録があるときだけ、カードの下に「スマホ：Android（11/18〜）」と「スマホの登録をはずす」を出す */
+function devRow(w){
+  const L = DEVLOCK[w._key];
+  if(!L) return "";
+  return '<div class="wdev"><span>'+(L.dev
+      ? "スマホ："+esc(L.os || "種類不明")+"（"+esc(String(L.at||"").split(" ")[0])+"〜）"
+      : "スマホ：次にかんたん日報を開いたスマホを登録します")+'</span>'+
+    (L.dev ? '<button class="mini" data-unlock="'+esc(w._key)+'">スマホの登録をはずす</button>' : '')+'</div>';
+}
+/* はずすと、次にかんたん日報を開いたスマホが、その人のスマホになる（過去の日報からは決めない）。修正履歴に残す */
+function unlockDevice(key){
+  const w = WORKERS.find(x=>x._key===key), L = DEVLOCK[key];
+  if(!w || !L || !L.dev) return;
+  if(!confirm(w.name+"さんのスマホの登録をはずします。\n\n次にかんたん日報を開いたスマホが、"+w.name+"さんのスマホになります。")) return;
+  db.ref("master/devlock/"+key).set({free:true, at:stampNow(), by:WHO||""})
+    .then(()=>pushLog(w.name+"さんのかんたん日報のスマホ（"+(L.os||"種類不明")+"・"+L.dev+"）の登録をはずしました", "", WHO))
+    .catch(e=>alert("はずせませんでした: "+e.message));
 }
 /* ○を付ける・消す。名簿のその人の kantoku／shikisha だけを書き換える（消すときは項目ごと消す） */
 function toggleWorkerFlag(key, flag){
